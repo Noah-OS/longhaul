@@ -25138,7 +25138,8 @@ class Folders(unittest.TestCase):
         out = self.longhaul("folders", "-h")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("usage: longhaul folders [-h] [--add PATH] [--remove PATH] [--anywhere] [--prefer PATH] "
-                      "[--no-prefer PATH] [--dry-run] [--json] name", " ".join(out.stdout.split()))
+                      "[--no-prefer PATH] [--keep PATH] [--no-keep PATH] [--dry-run] [--json] name",
+                      " ".join(out.stdout.split()))
         # bin/longhaul, what a chat's Claude may run, is the owner's boundary:
         # it runs folders since the owner's yes of 2026-11-06, in its forms
         # alone (ShimCommands has the refused ones).
@@ -25539,6 +25540,263 @@ class FoldersDryRun(unittest.TestCase):
         self.assertIn("longhaul folders NAME ... --dry-run", (HERE / "README.md").read_text())
         out = self.longhaul("folders", "-h")
         self.assertIn("--dry-run", out.stdout)
+
+
+class FoldersKeep(unittest.TestCase):
+    """`longhaul folders NAME --keep PATH` and `--no-keep PATH` (the owner,
+    2026-12-01): a folder reserved for some accounts ("kept", read by
+    covers()), which stay usable everywhere else. A and B keep ~/client-app
+    and its sibling ~/client-app-lanes: only they are used there, and at
+    their limits a chat there waits for them; P, with no list, is never used
+    there, and A and B stay its fallbacks elsewhere. W's list is ~/work, which
+    stays W's alone. Folders' scratch setup, HOME too, with a ps that lists
+    no chat; no claude runs."""
+
+    SID = "5ca8a797-1111-4222-8333-444455556666"
+    KEPT = ["~/client-app", "~/client-app-lanes"]
+    accounts = Folders.accounts
+    files = Folders.files
+    log = Folders.log
+    said = Folders.said
+    write_accounts = Folders.write_accounts
+    started = FoldersDryRun.started
+
+    def setUp(self):
+        Folders.setUp(self)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "ps").write_text("#!/bin/sh\nexit 0\n")  # no chat runs
+        (self.bin / "ps").chmod(0o755)
+        for d in ("client-app/.git", "client-app/sub", "client-app-lanes/x", "client-apple", "elsewhere",
+                  "work/repo", ".claude-a", ".claude-b", ".claude-p", ".claude-w"):
+            (self.tmp / d).mkdir(parents=True, exist_ok=True)
+
+    def scenario(self, kept=True):
+        self.write_accounts({"name": "A", "config_dir": "~/.claude-a", **({"kept": self.KEPT} if kept else {})},
+                            {"name": "B", "config_dir": "~/.claude-b", **({"kept": self.KEPT} if kept else {})},
+                            {"name": "P", "config_dir": "~/.claude-p"},
+                            {"name": "W", "config_dir": "~/.claude-w", "repositories": ["~/work"]})
+        return self.accounts()
+
+    def longhaul(self, *args):
+        return Folders.longhaul(self, *args, PATH=os.pathsep.join([str(self.bin), "/usr/bin", "/bin"]))
+
+    def here(self):
+        """This process with HOME the scratch folder, for `~` and for
+        home_or_above(), and Longhaul's home in it."""
+        stack = contextlib.ExitStack()
+        for name, value in {"LONGHAUL_HOME": self.home, "HOME": self.tmp, "DEFAULT_CONFIG": self.tmp / "claude",
+                            "USAGE_DIR": self.home / "usage"}.items():
+            stack.enter_context(mock.patch.object(longhaul, name, value))
+        stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(self.tmp)}))
+        return stack
+
+    def test_a_kept_folder_is_its_keepers_alone_and_they_stay_usable_everywhere_else(self):
+        accounts = self.scenario()
+        with self.here():
+            for where, names in (("client-app", ["A", "B"]), ("client-app/sub", ["A", "B"]),
+                                 ("client-app-lanes/x", ["A", "B"]), ("elsewhere", ["A", "B", "P"]),
+                                 ("client-apple", ["A", "B", "P"]), ("work", ["W"]), ("work/repo", ["W"])):
+                self.assertEqual(longhaul.eligible(accounts, str(self.tmp / where)), names, where)
+            for acct in accounts[:3]:  # a kept folder never limits where its keeper may be used
+                self.assertTrue(longhaul.account_allowed(acct, str(self.tmp / "elsewhere")), acct["name"])
+            self.assertFalse(longhaul.covers(accounts[2], str(self.tmp / "client-app")))
+            # A and B both at their limits in ~/client-app: a wait for the first
+            # reset, never P, which has room.
+            top = str(self.tmp / "client-app")
+            skip = longhaul.denied_in(accounts, top)
+            self.assertEqual(skip, {"P", "W"})
+            state = {"limited_until": {"A": 300, "B": 200}}
+            self.assertEqual(longhaul.pick(accounts, state, 0, now=100, skip=skip, top=top), (1, 200))
+            self.assertEqual(longhaul.pick(accounts, state, 2, now=100, skip=skip, top=top), (1, 200))
+            # Elsewhere they are P's fallbacks: P at its limit, the chat moves to one of them.
+            there = str(self.tmp / "elsewhere")
+            found = longhaul.pick(accounts, {"limited_until": {"P": 300}}, 2, now=100,
+                                  skip=longhaul.denied_in(accounts, there), top=there)
+            self.assertIn(found, ((0, None), (1, None)))
+            # What keeps nothing: a field that is not a list of absolute paths,
+            # the home folder or above it, a folder outside the account's own list.
+            for odd in ({"name": "X", "kept": "~/client-app"}, {"name": "X", "kept": ["client-app"]},
+                        {"name": "X", "kept": ["~"]}, {"name": "X", "kept": ["/"]},
+                        {"name": "X", "repositories": ["~/work"], "kept": ["~/client-app"]}):
+                self.assertFalse(longhaul.covers(odd, top), odd)
+                self.assertEqual(longhaul.eligible([odd, accounts[2]], str(self.tmp / "elsewhere")),
+                                 ["X", "P"] if "repositories" not in odd else ["P"], odd)
+
+    def test_the_account_check_refuses_a_prompt_on_another_account_there_and_lets_it_through_elsewhere(self):
+        self.scenario()
+        with self.here():
+            def check(config, cwd):
+                with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / config)}):
+                    return longhaul.account_refusal({"session_id": self.SID, "cwd": str(self.tmp / cwd)})
+            answer = check(".claude-p", "client-app/sub")
+            self.assertEqual(answer["decision"], "block")
+            self.assertIn("Longhaul: ~/client-app is kept for A or B, and this chat runs on P. Nothing was sent.",
+                          answer["reason"])
+            self.assertIsNotNone(check(".claude-p", "client-app-lanes/x"))
+            self.assertIsNotNone(check(".claude-a", "work/repo"), "~/work stays W's alone")
+            for config, cwd in ((".claude-p", "elsewhere"), (".claude-a", "client-app/sub"), (".claude-b", "client-app"),
+                                (".claude-a", "elsewhere"), (".claude-w", "work")):
+                self.assertIsNone(check(config, cwd), (config, cwd))
+        self.assertIn(f"account: refused a prompt in {self.SID}: ~/client-app is kept for A, B; the chat runs on P",
+                      self.log())
+
+    def test_keep_writes_each_path_as_written_a_second_account_shares_it_and_no_keep_takes_it_off(self):
+        self.scenario(kept=False)
+        out = self.longhaul("folders", "A", "--keep", "~/client-app", "--keep", str(self.tmp / "client-app-lanes"))
+        self.assertEqual((out.returncode, out.stderr), (0, ""), out.stdout)
+        self.assertEqual(self.accounts()[0], {"name": "A", "config_dir": "~/.claude-a",
+                                              "kept": ["~/client-app", str(self.tmp / "client-app-lanes")]})
+        self.assertEqual(self.said(out), ["longhaul A now keeps ~/client-app", "longhaul A now keeps ~/client-app-lanes",
+                                          "A may be used anywhere.",
+                                          "A keeps ~/client-app, ~/client-app-lanes: a chat there runs only on A."])
+        self.assertEqual([line for line in self.log() if "keeps" in line],
+                         ["A now keeps ~/client-app", "A now keeps ~/client-app-lanes"])
+        # B keeps the same folders: shared, as two lists naming one folder are, not refused.
+        out = self.longhaul("folders", "B", "--keep", "~/client-app", "--keep", "~/client-app-lanes", "--keep",
+                            "~/later")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.said(out)[-3:], [
+            "B may be used anywhere.",
+            "B keeps ~/client-app, ~/client-app-lanes: a chat there runs only on A or B.",
+            "B keeps ~/later: a chat there runs only on B."])
+        self.assertIn("longhaul ~/later does not exist yet; B keeps it for when it does", self.said(out))
+        out = self.longhaul("folders", "B", "--keep", str(self.tmp / "client-app") + "/", "--no-keep", "~/later")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn("longhaul B keeps ~/client-app already", self.said(out))
+        self.assertIn("longhaul B no longer keeps ~/later", self.said(out))
+        self.assertEqual(self.accounts()[1]["kept"], ["~/client-app", "~/client-app-lanes"])
+        # The read form writes nothing; status says the same in its own words.
+        before = self.files()
+        self.assertEqual(self.said(self.longhaul("folders", "a")), [
+            "A may be used anywhere.",
+            "A keeps ~/client-app, ~/client-app-lanes: a chat there runs only on A or B."])
+        self.assertEqual(self.files(), before)
+        lines = self.said(self.longhaul("status"))
+        [at] = [i for i, line in enumerate(lines) if line.startswith("A ")]
+        self.assertEqual(lines[at + 1:at + 3], ["       anywhere",
+                                                "       keeps ~/client-app, ~/client-app-lanes: a chat there runs only "
+                                                "on A or B"])
+        [at] = [i for i, line in enumerate(lines) if line.startswith("P ")]
+        self.assertEqual(lines[at + 1], "       anywhere")
+        self.assertFalse(lines[at + 2].startswith("       keeps"), lines)
+        # The doctor names it on the account's line.
+        with self.here(), mock.patch.object(longhaul, "DEFAULT_GLOBAL_JSON", self.tmp / "claude.json"):
+            c = longhaul.doctor_accounts()
+        items = {text: mark for mark, text, *_ in c["items"]}
+        self.assertEqual(items.get("A: ~/.claude-a, anywhere; keeps ~/client-app, ~/client-app-lanes"), "ok", items)
+        self.assertEqual(items.get("W: ~/.claude-w, only in ~/work"), "ok", items)
+        # --no-keep by real path; none left, no key.
+        out = self.longhaul("folders", "A", "--no-keep", str(self.tmp / "client-app") + "/", "--no-keep",
+                            "~/client-app-lanes")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.accounts()[0], {"name": "A", "config_dir": "~/.claude-a"})
+        self.assertEqual(self.said(out), ["longhaul A no longer keeps ~/client-app",
+                                          "longhaul A no longer keeps ~/client-app-lanes", "A may be used anywhere."])
+
+    def test_a_relative_path_the_home_folder_or_above_and_a_folder_outside_its_list_are_refused(self):
+        listed = self.scenario()
+        self.write_accounts(*listed, {"name": "odd", "kept": "~/client-app"})
+        before = self.path.read_bytes()
+        for args, said in (
+                (("A", "--keep", "client-app"), "--keep client-app is not an absolute path; give the folder's full "
+                                                "path, like ~/work/repo"),
+                (("A", "--keep", "~"), "--keep ~ is the home folder or above it, which would keep every folder for A; "
+                                       "give a project's folder, like ~/work/repo"),
+                (("A", "--keep", "/"), "--keep / is the home folder or above it"),
+                (("A", "--keep", str(self.tmp) + "/"), "is the home folder or above it"),
+                (("W", "--keep", "~/client-app"), "W may not be used in ~/client-app (its repositories: ~/work), so it "
+                                                  "cannot keep it"),
+                (("P", "--no-keep", "~/client-app"), "~/client-app is not a folder P keeps"),
+                (("odd", "--keep", "~/x"), "odd's kept field is not a list, so no folder can be added to it or taken "
+                                           "from it; until it is mended in ~/home/accounts.json, odd keeps no folder")):
+            with self.subTest(args):
+                out = self.longhaul("folders", *args)
+                self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+                self.assertIn(said, " ".join(self.said(out)))
+                self.assertNotIn("Traceback", out.stderr)
+                out = self.longhaul("folders", *args, "--dry-run", "--json")
+                self.assertEqual(out.returncode, 2, out.stdout)
+                self.assertIn(said, json.loads(out.stdout)["problem"])
+        self.assertEqual(self.path.read_bytes(), before, "a refusal writes nothing")
+        self.assertEqual([line for line in self.log() if " now keeps " in line or " no longer keeps " in line], [],
+                         "no change logged")
+        # Inside its own list it may keep a folder; one added in the same command counts.
+        out = self.longhaul("folders", "W", "--add", "~/clients", "--keep", "~/clients/api")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.accounts()[3], {"name": "W", "config_dir": "~/.claude-w",
+                                              "repositories": ["~/work", "~/clients"], "kept": ["~/clients/api"]})
+        out = self.longhaul("folders", "odd")
+        self.assertEqual(self.said(out), ["odd may be used anywhere.", f"odd keeps no folder: {longhaul.KEPT_JUNK}."])
+
+    def test_a_dry_run_names_the_chats_a_kept_folder_would_stop_and_those_its_removal_lets_through(self):
+        self.scenario(kept=False)
+        start = self.started(self.SID, "P", "~/client-app/sub", "09:00:00")
+        before = self.files()
+        out = self.longhaul("folders", "A", "--keep", "~/client-app", "--dry-run")
+        self.assertEqual((out.returncode, out.stderr), (0, ""), out.stdout)
+        stops = [f"  chat 5ca8a797 in ~/client-app/sub on P (started {longhaul.clock(start)}): its next message would "
+                 "stop, as ~/client-app/sub would be reserved for A."]
+        self.assertEqual(self.said(out), [
+            "longhaul A would keep ~/client-app",
+            "Then A may be used anywhere.",
+            "A keeps ~/client-app: a chat there runs only on A.",
+            "~/client-app would be reserved for A: a chat there on B, P or W would stop at its next message.",
+            "Chats it would change (running now, or started in the last 7 days):", *stops,
+            "Nothing changed: --dry-run only says what it would do."])
+        out = self.longhaul("folders", "A", "--keep", "~/client-app", "--dry-run", "--json")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        found = json.loads(out.stdout)
+        self.assertEqual((found["changes"], found["stops"], found["problem"]),
+                         (["A would keep ~/client-app"], 1, None))
+        self.assertEqual(found["effects"][-1], stops[0])
+        self.assertEqual(self.files(), before, "nothing written")
+        # Made, then taken off: the dry run says the chat goes through again.
+        self.assertEqual(self.longhaul("folders", "A", "--keep", "~/client-app").returncode, 0)
+        out = self.longhaul("folders", "A", "--no-keep", "~/client-app", "--dry-run")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.said(out)[:3], ["longhaul A would no longer keep ~/client-app",
+                                              "Then A may be used anywhere.",
+                                              "~/client-app would no longer be reserved for A: a chat there on B, P or "
+                                              "W would go through again."])
+        self.assertIn(f"  chat 5ca8a797 in ~/client-app/sub on P (started {longhaul.clock(start)}): its messages would "
+                      "go through again.", self.said(out))
+        # A second keeper: a chat there on B goes through again, none stops.
+        out = self.longhaul("folders", "B", "--keep", "~/client-app", "--dry-run", "--json")
+        found = json.loads(out.stdout)
+        self.assertIn("~/client-app would be reserved for A or B (now for A): a chat there on B would go through "
+                      "again.", found["effects"])
+        self.assertEqual(found["stops"], 0)
+
+    def test_the_help_names_it_and_a_chat_may_run_it_through_the_shim(self):
+        usage = " ".join(longhaul.__doc__.split())
+        self.assertIn("longhaul folders NAME [--keep PATH]... [--no-keep PATH]...", usage)
+        out = self.longhaul("help", "folders")
+        self.assertIn("--no-keep takes one off", " ".join(out.stdout.split()))
+        self.assertIn("--keep PATH", self.longhaul("folders", "-h").stdout)
+        self.scenario(kept=False)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LONGHAUL_") or k == "LONGHAUL_INDEX"}
+        env.update(LONGHAUL_HOME=str(self.home), LONGHAUL_NO_NOTIFY="1", HOME=str(self.tmp))
+
+        def shim(*args):
+            return subprocess.run([str(HERE / "bin" / "longhaul"), "folders", *args], capture_output=True, text=True,
+                                  env=env, timeout=30)
+        out = shim("A", "--keep", str(self.tmp / "client-app"), "--keep", "~/client-app-lanes")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.accounts()[0]["kept"], [str(self.tmp / "client-app"), "~/client-app-lanes"])
+        out = shim("A", "--no-keep", "~/client-app-lanes", "--add", "~/client-app")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.accounts()[0]["kept"], [str(self.tmp / "client-app")])
+        before = self.path.read_bytes()
+        for args in (("A", "--keep"), ("A", "--keep", "--no-keep"), ("A", "--no-keep", "-x")):
+            out = shim(*args)
+            self.assertEqual((out.returncode, out.stdout), (2, ""), args)
+            self.assertIn("longhaul: from here `folders` runs only as", out.stderr, args)
+            self.assertIn("`--keep PATH`", out.stderr, args)
+        self.assertEqual(self.path.read_bytes(), before)
+        out = subprocess.run([str(HERE / "bin" / "longhaul")], capture_output=True, text=True, env=env, timeout=30)
+        self.assertIn("--keep|--no-keep PATH", out.stderr, "the shim's list of what runs")
 
 
 class Fallback(unittest.TestCase):
@@ -28860,7 +29118,7 @@ class Help(unittest.TestCase):
 
     def test_help_command_prints_that_commands_entries_from_the_usage_block(self):
         entries = self.entries()
-        for command, count in (("folders", 3), ("remove", 2), ("inspect", 2), ("trial", 3), ("advisor", 3),
+        for command, count in (("folders", 4), ("remove", 2), ("inspect", 2), ("trial", 3), ("advisor", 3),
                                ("switch", 1), ("login", 1), ("help", 1), ("quota-note", 1), ("stop-failure", 1),
                                ("-r", 2), ("log", 1), ("plain", 1)):
             out = self.longhaul("help", command)

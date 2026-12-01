@@ -26,7 +26,9 @@
 # add folders"): where an account may be used, read or changed; and,
 # since the owner's yes of 2026-11-11, `use NAME` (the account this chat
 # runs on), `clear NAME` (one account's recorded limit), the folders
-# options --prefer and --no-prefer. `remove NAME --delete-folder` does
+# options --prefer and --no-prefer, and, since the owner's ask of
+# 2026-12-01, --keep and --no-keep (a folder kept for some accounts, which
+# stay usable elsewhere). `remove NAME --delete-folder` does
 # not run from here (the lead, 2026-11-12: a deletion that cannot be
 # undone takes the user's own hand, in a terminal or on the /accounts
 # button, never a chat's --yes). `repair --dry-run` and `repair --json`
@@ -65,7 +67,7 @@ command -v python3 >/dev/null 2>&1 || {
   exit 2
 }
 here=$(CDPATH= cd "$(dirname "$0")/.." && pwd -P)
-runs="inspect, usage, status, doctor, advisor status, checkpoint save, allow, add NAME EMAIL, setup NAME, login NAME, remove NAME, use NAME [--chat ID], folders NAME [--add|--remove|--prefer|--no-prefer PATH]... [--anywhere], models, switch, vscode on|off, statusline install|uninstall, update, clear [NAME], uninstall --dry-run|--yes, repair --dry-run|--json, activity, panel [status|pause|resume], help and -h"
+runs="inspect, usage, status, doctor, advisor status, checkpoint save, allow, add NAME EMAIL, setup NAME, login NAME, remove NAME, use NAME [--chat ID], folders NAME [--add|--remove|--prefer|--no-prefer|--keep|--no-keep PATH]... [--anywhere], models, switch, vscode on|off, statusline install|uninstall, update, clear [NAME], uninstall --dry-run|--yes, repair --dry-run|--json, activity, panel [status|pause|resume], help and -h"
 # A setup command, $1, in a form its case does not allow: the forms that
 # do run, $2, and why the rest does not, $3, when that needs saying.
 only() {
@@ -74,14 +76,15 @@ only() {
 }
 # A word that is a value, not empty and not a flag.
 plain() { case "$1" in ""|-*) return 1 ;; esac; }
-# folders' arguments after NAME: --add, --remove, --prefer or --no-prefer,
-# each with its PATH, at least one pair; --anywhere alone is its own form. longhaul.py refuses
-# a PATH that is not absolute itself, writing nothing, as add's --repo.
+# folders' arguments after NAME: --add, --remove, --prefer, --no-prefer,
+# --keep or --no-keep, each with its PATH, at least one pair; --anywhere
+# alone is its own form. longhaul.py refuses a PATH that is not absolute
+# itself, writing nothing, as add's --repo.
 folders_rest() {
   shift 2
   [ $# -gt 0 ] || return 1
   while [ $# -gt 0 ]; do
-    case "$1" in --add|--remove|--prefer|--no-prefer) [ $# -ge 2 ] && plain "$2" || return 1; shift 2 ;; *) return 1 ;; esac
+    case "$1" in --add|--remove|--prefer|--no-prefer|--keep|--no-keep) [ $# -ge 2 ] && plain "$2" || return 1; shift 2 ;; *) return 1 ;; esac
   done
 }
 # add's arguments after NAME EMAIL: --dir and --repo, each with its value.
@@ -140,11 +143,11 @@ case "$1" in
     fi
     only use "\`use NAME\` or \`use NAME --chat ID\`" ;;
   folders)
-    # Reads with NAME alone; changes with --add/--remove PATH pairs, or --anywhere alone.
+    # Reads with NAME alone; changes with --add/--remove/--prefer/--no-prefer/--keep/--no-keep PATH pairs, or --anywhere alone.
     if plain "$2" && { [ $# -eq 2 ] || [ "$#:$3" = "3:--anywhere" ] || folders_rest "$@"; }; then
       exec python3 "$here/longhaul.py" "$@"
     fi
-    only folders "\`folders NAME\`, \`folders NAME --add PATH\`, \`--remove PATH\`, \`--prefer PATH\` or \`--no-prefer PATH\` (repeated), or \`folders NAME --anywhere\`" ;;
+    only folders "\`folders NAME\`, \`folders NAME --add PATH\`, \`--remove PATH\`, \`--prefer PATH\`, \`--no-prefer PATH\`, \`--keep PATH\` or \`--no-keep PATH\` (repeated), or \`folders NAME --anywhere\`" ;;
   switch)
     case "$#:$2" in 1:|2:ask|2:auto|2:never|2:wait) exec python3 "$here/longhaul.py" "$@" ;; esac
     only switch "\`switch [ask|auto|never|wait]\`" ;;

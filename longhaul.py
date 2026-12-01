@@ -149,6 +149,14 @@ Usage:
                           takes one off. A folder NAME may not be used in is
                           refused. A reopened chat goes back to the account it
                           ran on (`longhaul use` moves it)
+  longhaul folders NAME [--keep PATH]... [--no-keep PATH]...
+                          the folders NAME keeps: a chat in one (or in a folder
+                          inside it) runs only on the accounts that keep it or
+                          list it, and waits for them at their limits, while
+                          NAME may still be used anywhere its own list allows;
+                          --no-keep takes one off (by real path). Refused: the
+                          home folder or above it, and a folder NAME may not
+                          be used in
   longhaul folders NAME ... --dry-run [--json]
                           what that change would do, and nothing changed (no
                           log line either): where NAME may then be used, which
@@ -1243,9 +1251,51 @@ def account_allowed(acct: dict, top: str) -> bool:
     return any(real == entry or inside(real, entry) for entry in map(os.path.realpath, allowed))
 
 
+# A folder an account keeps (the owner, 2026-12-01: two accounts the only
+# ones used in a client's folders, waiting for a reset there at their
+# limits, and still used everywhere else): an optional "kept":
+# ["~/client-app", ...] on an account in accounts.json, kept as written as
+# "repositories" and "preferred" are; absent, null or [] is none. covers()
+# reads it, so eligible(), the account check, the launcher and the doctor
+# reserve such a folder for the accounts that keep it or list it, as a
+# "repositories" entry reserves one; unlike that entry, it never limits
+# where the account itself may be used (account_allowed() does not read
+# it). A field that is not a list of absolute paths keeps nothing, and so
+# does an entry at the home folder or above it (home_or_above(): it would
+# keep every folder) or one outside the account's own list; `longhaul
+# status` and `longhaul folders` say which.
+KEPT_JUNK = "its kept field is not a list of absolute paths"
+
+
+def kept_of(acct: dict):
+    """The folders an account keeps, `~` expanded: [] for none (absent,
+    null or an empty list), None for a value that is not a list of
+    absolute paths, which keeps nothing."""
+    found = acct.get("kept")
+    if found is None or found == []:
+        return []
+    if not isinstance(found, list):
+        return None
+    paths = [os.path.expanduser(p) if isinstance(p, str) else "" for p in found]
+    return paths if all(os.path.isabs(p) for p in paths) else None
+
+
+def keeps_folder(acct: dict, top: str) -> bool:
+    """Whether a folder `acct` keeps (kept_of()) is `top` or a parent of
+    it, by real path on both sides as account_allowed() compares them;
+    never one at the home folder or above it."""
+    held = kept_of(acct)
+    if not held:  # most accounts keep none: nothing more is read
+        return False
+    real = os.path.realpath(top)
+    return any((real == entry or inside(real, entry)) and not home_or_above(entry)
+               for entry in map(os.path.realpath, held))
+
+
 def covers(acct: dict, top: str) -> bool:
-    """Whether `acct`'s own list names `top`, or a parent of it."""
-    return bool(repositories_of(acct)) and account_allowed(acct, top)
+    """Whether `acct`'s own list names `top`, or a parent of it; or a
+    folder it keeps does (keeps_folder()), where it may be used."""
+    return (bool(repositories_of(acct)) or keeps_folder(acct, top)) and account_allowed(acct, top)
 
 
 def eligible(accounts: list[dict], top: str) -> list[str]:
@@ -1254,7 +1304,9 @@ def eligible(accounts: list[dict], top: str) -> list[str]:
     accounts that name it, or a parent of it, may be used there, so an
     account allowed anywhere is not (the owner, 2026-10-23: ~/zain only
     ever uses zain-work, and its limit never moves work onto personal
-    tokens). Elsewhere, the accounts allowed anywhere."""
+    tokens). A folder an account keeps (keeps_folder()) is reserved the
+    same way, while that account may still be used anywhere its own rule
+    allows (2026-12-01). Elsewhere, the accounts allowed anywhere."""
     reserved = [a["name"] for a in accounts if covers(a, top)]
     return reserved or [a["name"] for a in accounts if account_allowed(a, top)]
 
@@ -18876,6 +18928,11 @@ def folders(opts) -> int:
     "tied to a folder") change the folders the account is preferred in
     the same way (folders_preferred()).
 
+    --keep PATH and --no-keep PATH (the owner, 2026-12-01: a client's
+    folder for two accounts alone, which stay usable everywhere else)
+    change the folders the account keeps ("kept", read by covers()) the
+    same way (folders_kept()).
+
     --dry-run (the UX review of 2026-11-11, M4: a folder rule locked
     people out by surprise) works the change out by the same code and
     writes nothing, not the log, not a lock: the change, where the account
@@ -18886,6 +18943,7 @@ def folders(opts) -> int:
     as one object ({"changes", "notes", "effects", "stops", "problem"}),
     for /accounts to show before it asks."""
     adds, prefers = opts.add or [], getattr(opts, "prefer", None) or []
+    keep, unkeep = getattr(opts, "keep", None) or [], getattr(opts, "no_keep", None) or []
     dry, as_json = getattr(opts, "dry_run", False), getattr(opts, "json", False)
     if as_json and not dry:
         show("--json goes with --dry-run: give both, or neither")
@@ -18900,12 +18958,12 @@ def folders(opts) -> int:
     if opts.anywhere and (adds or opts.remove):
         tell("--anywhere drops every folder: give it alone, not with --add or --remove")
         return refused()
-    for flag, paths in (("--add", adds), ("--prefer", prefers)):
+    for flag, paths in (("--add", adds), ("--prefer", prefers), ("--keep", keep)):
         for p in paths:  # a relative path would be read against whatever folder longhaul runs in
             if not os.path.isabs(os.path.expanduser(p)):
                 tell(f"{flag} {shown(p)} is not an absolute path; give the folder's full path, like ~/work/repo")
                 return refused()
-    if not (adds or opts.remove or opts.anywhere or prefers or getattr(opts, "no_prefer", None)):
+    if not (adds or opts.remove or opts.anywhere or prefers or getattr(opts, "no_prefer", None) or keep or unkeep):
         accounts, problem = read_accounts_file()  # it only reads: no lock, nothing written
         acct = folders_account(opts.name, accounts, problem, tell=problems.append if as_json else print)
         if acct is None:
@@ -18958,10 +19016,13 @@ def folders_change(opts, accounts: list[dict], acct: dict, tell, dry: bool = Fal
     --remove takes off each entry that is PATH, as written or by real
     path; removes come before adds. --anywhere drops the list, as an
     account added with no --repo has none, and so does a remove that
-    leaves it empty. Then --no-prefer and --prefer (folders_preferred()).
-    `dry`: each change said as one that would be made."""
+    leaves it empty. Then --no-keep and --keep (folders_kept()), by the
+    list as it is then, and --no-prefer and --prefer (folders_preferred()),
+    by the folders as they are then kept. `dry`: each change said as one
+    that would be made."""
     adds, drops = opts.add or [], opts.remove or []
     prefers, unprefers = getattr(opts, "prefer", None) or [], getattr(opts, "no_prefer", None) or []
+    keep, unkeep = getattr(opts, "keep", None) or [], getattr(opts, "no_keep", None) or []
     notes, changes = [], []
     name, found = acct["name"], acct.get("repositories")
     # the other keys, in their order; all of them when only the preferred folders change
@@ -18997,6 +19058,11 @@ def folders_change(opts, accounts: list[dict], acct: dict, tell, dry: bool = Fal
                 notes.append(f"{folder_shown(p)} does not exist yet; kept for when it does")
         if paths:  # in its place when it was there, else last; none left, none kept
             entry = {**acct, "repositories": paths}
+    if keep or unkeep:
+        entry = folders_kept(entry, [entry if a is acct else a for a in accounts], keep, unkeep, changes, notes,
+                             tell, dry)
+        if entry is None:
+            return None
     if prefers or unprefers:
         entry = folders_preferred(entry, [entry if a is acct else a for a in accounts], prefers, unprefers,
                                   changes, notes, tell, dry)
@@ -19032,16 +19098,17 @@ def folders_preview(before: list[dict], after: list[dict], entry: dict) -> tuple
     """What `folders ... --dry-run` says a change would do, by the rules
     that would then decide: (its lines, how many chats it would stop).
     Where the account may then be used (folders_lines()); each folder a
-    list names, before or after, whose reserving accounts would change
-    (folder_effect()); then each chat running now or started lately
-    (preview_chats()) whose prompts the account check (kept_from()) would
-    then refuse, or let through again, or whose account may then no
-    longer be used there (eligible()), which the relay moves it off."""
+    list names or an account keeps, before or after, whose reserving
+    accounts would change (folder_effect()); then each chat running now or
+    started lately (preview_chats()) whose prompts the account check
+    (kept_from()) would then refuse, or let through again, or whose
+    account may then no longer be used there (eligible()), which the relay
+    moves it off."""
     shown_after = folders_lines(entry, after)
     lines = [f"Then {shown_after[0]}", *shown_after[1:]]
     names, seen = [a["name"] for a in after], set()
     for acct in (*before, *after):
-        for path in repositories_of(acct) or ():
+        for path in (*(repositories_of(acct) or ()), *(kept_of(acct) or ())):
             real = os.path.realpath(path)
             if real not in seen:
                 seen.add(real)
@@ -19327,6 +19394,52 @@ def folders_preferred(entry: dict, accounts: list[dict], prefers: list, unprefer
     return {k: v for k, v in entry.items() if k != "preferred"}
 
 
+def folders_kept(entry: dict, accounts: list[dict], keep: list, unkeep: list, changes: list, notes: list,
+                 tell=say, dry: bool = False):
+    """`entry` with --no-keep's folders taken off its "kept", then --keep's
+    added (folders()'s rules), each change and note added to `changes` and
+    `notes`; `accounts` holds `entry` in its place, for may_not_text().
+    None once the refusal is said by `tell`: a field that is not a list, a
+    folder to take off that it does not keep, or one to add at the home
+    folder or above it (it would keep every folder, and an account with no
+    list of its own would be used nowhere) or outside its own list
+    (account_allowed(), not eligible(): a folder another account keeps or
+    lists may be kept too, and both are used there, as two lists naming
+    one folder are). `dry`: each change said as one that would be made."""
+    name, found = entry["name"], entry.get("kept")
+    if found is not None and not isinstance(found, list):
+        tell(f"{name}'s kept field is not a list, so no folder can be added to it or taken from it; until it is "
+             f"mended in {home_path(str(LONGHAUL_HOME / 'accounts.json'))}, {name} keeps no folder")
+        return None
+    held = list(found or [])
+    for p in unkeep:
+        hits = [e for e in held if same_folder(e, p)]
+        if not hits:
+            tell(f"{folder_shown(p)} is not a folder {name} keeps")
+            return None
+        held = [e for e in held if e not in hits]
+        changes += [f"{name} {'would no longer keep' if dry else 'no longer keeps'} {folder_shown(e)}" for e in hits]
+    for p in keep:
+        where = os.path.normpath(os.path.expanduser(p))
+        if home_or_above(where):
+            tell(f"--keep {shown(p)} is the home folder or above it, which would keep every folder for {name}; give "
+                 "a project's folder, like ~/work/repo")
+            return None
+        if not account_allowed(entry, where):
+            tell(f"{may_not_text(entry, where, accounts)}, so it cannot keep it")
+            return None
+        if any(same_folder(e, p) for e in held):
+            notes.append(f"{name} keeps {folder_shown(p)} already")
+            continue
+        held.append(p)  # kept as given, `~` included, as "repositories" is
+        changes.append(f"{name} {'would keep' if dry else 'now keeps'} {folder_shown(p)}")
+        if not os.path.exists(where):
+            notes.append(f"{folder_shown(p)} does not exist yet; {name} keeps it for when it does")
+    if held:  # in its place when it was there, else last; none left, no key
+        return {**entry, "kept": held}
+    return {k: v for k, v in entry.items() if k != "kept"}
+
+
 def folders_account(name: str, accounts, problem, tell=say):
     """`longhaul folders`'s account, and `longhaul fallback`'s, by NAME in
     any case, as remove finds it; None once the reason is told (`tell`:
@@ -19376,7 +19489,50 @@ def folders_lines(acct: dict, accounts: list[dict]) -> list[str]:
             lines.append(f"With / among its folders, {acct['name']} keeps every folder, so {', '.join(out)} "
                          f"{'are' if len(out) > 1 else 'is'} used nowhere until {'their' if len(out) > 1 else 'its'} "
                          "folders are set.")
-    return lines + preferred_lines(acct, accounts)
+    return lines + kept_lines(acct, accounts) + preferred_lines(acct, accounts)
+
+
+def kept_parts(acct: dict, accounts: list[dict]):
+    """The folders `acct` keeps (kept_of()), by what each does, for
+    kept_lines() and status: None for a field that is not a list of
+    absolute paths; else (the groups: (the accounts a folder is then kept
+    for, covers()'s, in the file's order; its folders), in the order
+    first kept; the folders at the home folder or above it; those it may
+    not be used in), each folder shown."""
+    held = kept_of(acct)
+    if held is None:
+        return None
+    groups: dict = {}
+    above, out = [], []
+    for p in held:
+        top = os.path.normpath(p)
+        if home_or_above(top):
+            above.append(folder_shown(p))
+        elif not account_allowed(acct, top):
+            out.append(folder_shown(p))
+        else:
+            groups.setdefault(tuple(a["name"] for a in accounts if covers(a, top)), []).append(folder_shown(p))
+    return list(groups.items()), above, out
+
+
+def kept_lines(acct: dict, accounts: list[dict]) -> list[str]:
+    """The folders `acct` keeps, as `longhaul folders` says them: none,
+    nothing; a field that is not a list of absolute paths, that it keeps
+    none; else each folder and the accounts used there (all the accounts
+    that keep it or list it), then those it keeps nothing in, and why."""
+    parts, name = kept_parts(acct, accounts), acct["name"]
+    if parts is None:
+        return [f"{name} keeps no folder: {KEPT_JUNK}."]
+    groups, above, out = parts
+    lines = [f"{name} keeps {', '.join(folders)}: a chat there runs only on {or_words(keepers)}."
+             for keepers, folders in groups]
+    if above:
+        lines.append(f"But the home folder and those above it are never kept, so {name} does not keep "
+                     f"{', '.join(above)}.")
+    if out:
+        lines.append(f"But {name} may not be used in {', '.join(out)}, so it does not keep "
+                     f"{'them' if len(out) > 1 else 'it'}.")
+    return lines
 
 
 def preferred_lines(acct: dict, accounts: list[dict]) -> list[str]:
@@ -19443,6 +19599,15 @@ def status(opts) -> int:
             print(f"       {kept_out_text(acct['name'], kept_out_by(acct, accounts))}")
         elif accounts_listed:
             print("       anywhere")
+        kept = kept_parts(acct, accounts)  # the owner, 2026-12-01: a folder kept for it, and used elsewhere too
+        if kept is None:
+            print(f"       {KEPT_JUNK}; it keeps no folder")
+        else:
+            for keepers, where in kept[0]:
+                print(f"       keeps {', '.join(where)}: a chat there runs only on {or_words(keepers)}")
+            if kept[1] or kept[2]:
+                print(f"       keeps nothing in {', '.join(kept[1] + kept[2])} (`longhaul folders {acct['name']}` "
+                      "says why)")
         if is_fallback(acct):  # the owner, 2026-11-06: the work account, only when the others have no room
             print(f"       fallback: {FALLBACK_RULE.format(where='here')}")
         cap = cap_of(acct)  # the owner, 2026-11-24: how much of it to use
@@ -21329,6 +21494,7 @@ def doctor_accounts(quick: bool = False) -> dict:
             until = capped(a, read_json(USAGE_DIR / f"{a['name']}.json"), now)
             marks.append(f"cap {cap_of(a)}%" + (f", at it until {clock(until)}" if until else ""))
         named = f"{a['name']} ({', '.join(marks)})" if marks else a["name"]
+        held = kept_parts(a, accounts)  # the folders it keeps (2026-12-01): reserved for it, used elsewhere too
         if not config_of(a).is_dir():
             items.append(("bad", f"{named}: {folder} is missing", f"`longhaul setup {a['name']}`"))
         elif repositories_of(a) is None:
@@ -21341,7 +21507,16 @@ def doctor_accounts(quick: bool = False) -> dict:
                           f"set its folders in /accounts, on {a['name']}'s page, or with "
                           f"`longhaul folders {a['name']} --add PATH`"))
         else:
-            items.append(("ok", f"{named}: {folder}, {where_allowed(a)}", None))
+            keeps = [f for _, found in (held or ([],))[0] for f in found]
+            items.append(("ok", f"{named}: {folder}, {where_allowed(a)}"
+                                + (f"; keeps {', '.join(keeps)}" if keeps else ""), None))
+        if held is None:
+            items.append(("warn", f"{a['name']}: {KEPT_JUNK}, so it keeps no folder",
+                          f'make its "kept" in {where} a list of absolute paths'))
+        elif held[1] or held[2]:
+            items.append(("warn", f"{a['name']}: keeps nothing in {', '.join(held[1] + held[2])} (the home folder or "
+                                  "above it, or a folder it may not be used in)",
+                          f"`longhaul folders {a['name']} --no-keep PATH` takes it off"))
         when = sign_in_failed_at(failed.get(a["name"]), read_json(USAGE_DIR / f"{a['name']}.json"))
         if when is not None:  # a chat's turn ended on it, and no reply since: passed over (2026-11-24)
             items.append(("warn", f"{a['name']}: {refused_said(when)}", f"`longhaul login {a['name']}`"))
@@ -22909,6 +23084,12 @@ def main(argv: list[str]) -> int:
                                 "allowed); repeat for more")
             p.add_argument("--no-prefer", action="append", metavar="PATH",
                            help="a folder it is preferred in, taken off, matched by real path; repeat for more")
+            p.add_argument("--keep", action="append", metavar="PATH",
+                           help="a folder it keeps: a chat there (and in the folders inside it) runs only on the "
+                                "accounts that keep it or list it, while this account may still be used elsewhere; "
+                                "kept as written (~ allowed); repeat for more")
+            p.add_argument("--no-keep", action="append", metavar="PATH",
+                           help="a folder it keeps, taken off, matched by real path; repeat for more")
             p.add_argument("--dry-run", action="store_true",
                            help="say what the change would do (which folders would then refuse a chat on which "
                                 "account, and which chats running now or started lately it would stop) and change "
