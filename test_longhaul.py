@@ -27434,8 +27434,8 @@ class Connections(unittest.TestCase):
             self.assertIn(said, words)
         readme = " ".join((HERE / "README.md").read_text().split())
         self.assertIn("longhaul connections", readme)
-        # The top section, "Unreleased" until the release names it.
-        top = (HERE / "CHANGELOG.md").read_text().split("\n## ")[1]
+        # 0.3.24's section, which added it.
+        top = next(s for s in (HERE / "CHANGELOG.md").read_text().split("\n## ") if s.startswith("0.3.24 "))
         self.assertIn("### Added", top)
         self.assertIn("longhaul connections", top)
         self.assertIn("### Fixed", top, "the status line's fix is kept")
