@@ -24156,6 +24156,27 @@ class Accounts(unittest.TestCase):
             self.assertEqual(out.returncode, 2, argv)
         self.assertEqual(len(self.accounts()), 1)
 
+    def test_adding_an_account_again_with_its_email_signs_it_in_instead_of_refusing(self):
+        # The owner, 2026-12-02: the pane's Add wrote the account, its sign-in
+        # did not finish, and Add pressed again said only "already an account".
+        team = self.tmp / "team"
+        listed = {"name": "Team", "config_dir": str(team), "email": "team@example.com", "repositories": [str(self.tmp)]}
+        (self.relay / "accounts.json").write_text(json.dumps(self.accounts() + [listed]))
+        self.emails[str(team)] = "team@example.com"
+        out = self.longhaul("add", "team", "TEAM@example.com", "--repo", str(self.tmp))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("Team (team@example.com) is already on the list, so it is not added again; signing it in now",
+                      out.stdout)
+        self.assertEqual(self.accounts()[-1], listed, "nothing written: not added twice")
+        logins = [json.loads(l) for l in (self.relay / "logins.jsonl").read_text().splitlines()]
+        self.assertEqual([l["config"] for l in logins if l.get("args")], [str(team)], "the browser opened for it")
+        # Asked for another folder, other folders or as a fallback, it is still refused, and says how.
+        for extra in (("--dir", str(self.tmp / "other")), ("--repo", str(self.tmp / "else")), ("--fallback",)):
+            out = self.longhaul("add", "Team", "team@example.com", *extra)
+            self.assertEqual(out.returncode, 2, extra)
+            self.assertIn("there is already an account called Team; `longhaul setup Team` signs it in", out.stdout)
+        self.assertEqual(self.accounts()[-1], listed)
+
     def test_longhaul_add_refuses_the_folder_the_panel_signs_in_to(self):
         out = self.longhaul("add", "New", "new@example.com", "--dir", str(self.default))
         self.assertEqual(out.returncode, 2)

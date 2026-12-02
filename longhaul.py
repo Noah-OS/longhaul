@@ -18017,6 +18017,18 @@ def setup(opts) -> int:
     return 0
 
 
+def same_account_parts(acct: dict, path, repos: list, fallback: bool) -> bool:
+    """Whether `longhaul add` asks for nothing `acct` does not have already: its
+    folder when one is given (path, resolved), its folders when some are given
+    (repos, the same set) and a fallback only if it is one."""
+    if path is not None and (not acct.get("config_dir") or config_of(acct).resolve() != path):
+        return False
+    have = {os.path.realpath(os.path.expanduser(r)) for r in acct.get("repositories") or []}
+    if repos and {os.path.realpath(os.path.expanduser(r)) for r in repos} != have:
+        return False
+    return not fallback or is_fallback(acct)
+
+
 def add(opts) -> int:
     """longhaul add NAME EMAIL [--repo PATH]... [--fallback]: a new account
     in its own folder, signed in once in the browser. Only that email is
@@ -18059,6 +18071,7 @@ def add(opts) -> int:
     if path in (DEFAULT_CONFIG.resolve(), (HOME / ".claude").resolve()):
         say("each account needs its own folder: ~/.claude is what the VS Code panel signs in to")
         return 2
+    again = None  # the same account added again: signed in, not written twice
     with locked("accounts"):
         accounts, problem = read_accounts_file()
         if problem:  # never written over: it may be the list, half-written or hand-edited
@@ -18066,7 +18079,17 @@ def add(opts) -> int:
             return 2
         for a in accounts:
             if a["name"].lower() == name.lower():
-                say(f"there is already an account called {a['name']}")
+                # Its sign-in did not finish the first time (the owner,
+                # 2026-12-02: the pane's Add, pressed again, said only
+                # "already an account"). Asked with another folder or other
+                # limits, it is still refused: those have their own commands.
+                same = (a.get("email") or "").lower() == email.lower()
+                if same and same_account_parts(a, path if opts.dir else None, repos, getattr(opts, "fallback", False)):
+                    again = a
+                    break
+                say(f"there is already an account called {a['name']}"
+                    + (f"; `longhaul setup {a['name']}` signs it in, and `longhaul folders {a['name']}` "
+                       "changes where it may be used" if same else ""))
                 return 2
             if (a.get("email") or "").lower() == email.lower():
                 say(f"{email} is already the account {a['name']}")
@@ -18074,13 +18097,21 @@ def add(opts) -> int:
             if a.get("config_dir") and config_of(a).resolve() == path:
                 say(f"{folder} is already the folder of {a['name']}")
                 return 2
-        entry = {"name": name, "config_dir": folder, "email": email}
-        if repos:  # kept as given, `~` included, as config_dir is; expanded at use
-            entry["repositories"] = repos
-        if getattr(opts, "fallback", False):  # as `longhaul fallback NAME on` marks it (2026-11-06)
-            entry["fallback"] = True
-        accounts.append(entry)
-        write_accounts(accounts)
+        if again is None:
+            entry = {"name": name, "config_dir": folder, "email": email}
+            if repos:  # kept as given, `~` included, as config_dir is; expanded at use
+                entry["repositories"] = repos
+            if getattr(opts, "fallback", False):  # as `longhaul fallback NAME on` marks it (2026-11-06)
+                entry["fallback"] = True
+            accounts.append(entry)
+            write_accounts(accounts)
+    if again is not None:
+        name = again["name"]
+        say(f"{name} ({again['email']}) is already on the list, so it is not added again; signing it in now")
+        code = setup(argparse.Namespace(account=name, relogin=False))
+        if code != 0:
+            say(f"{name} is on the list but not signed in, so longhaul will not use it yet: run `longhaul setup {name}`")
+        return code
     only = f", only in {', '.join(home_path(os.path.expanduser(r)) for r in repos)}" if repos else ""
     if is_fallback(entry):
         only += f", as a fallback ({FALLBACK_RULE.format(where='there')})"
