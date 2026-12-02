@@ -66,6 +66,11 @@ os.environ["LONGHAUL_VSCODE_SETTINGS"] = str(Path(tempfile.mkdtemp(prefix="longh
 # at each launch: 13 s apiece on 2026-12-02, which broke their timed waits.
 # A test that needs its own still passes LONGHAUL_DEFAULT_GLOBAL_JSON.
 os.environ["LONGHAUL_DEFAULT_GLOBAL_JSON"] = str(Path(tempfile.mkdtemp(prefix="longhaul-test-global-")) / ".claude.json")
+# Longhaul's own folder: one of the suite's own, so that a test that does not
+# point it elsewhere logs nothing into the machine's ~/.longhaul/longhaul.log
+# (on 2026-12-02 a run under a stand-in HOME found "asked to move to Pro"
+# lines there). Each test that needs its own still sets LONGHAUL_HOME.
+os.environ["LONGHAUL_HOME"] = tempfile.mkdtemp(prefix="longhaul-test-home-")
 # Apple's /usr/bin/python3 (3.9) run with -I, as the hooks run, writes no
 # bytecode (and without -I writes it under ~/Library/Caches), so each child
 # of the suite's that imported longhaul that way compiled its 600 KB again,
