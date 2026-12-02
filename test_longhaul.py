@@ -59,6 +59,13 @@ os.environ["CODEX_HOME"] = tempfile.mkdtemp(prefix="longhaul-test-codex-")
 # the panel's wrapper line out of the owner's real settings.json. A test
 # that needs its own still passes LONGHAUL_VSCODE_SETTINGS to its child.
 os.environ["LONGHAUL_VSCODE_SETTINGS"] = str(Path(tempfile.mkdtemp(prefix="longhaul-test-vscode-")) / "settings.json")
+# The default sign-in's .claude.json: a file of the suite's own, set over any
+# value, so that no test reads or writes the machine's ~/.claude.json. Since
+# 0.3.23 a launch shares MCP servers with it (sync_mcp()), and the terminal
+# tests that set only LONGHAUL_DEFAULT_CONFIG_DIR read the owner's real one
+# at each launch: 13 s apiece on 2026-12-02, which broke their timed waits.
+# A test that needs its own still passes LONGHAUL_DEFAULT_GLOBAL_JSON.
+os.environ["LONGHAUL_DEFAULT_GLOBAL_JSON"] = str(Path(tempfile.mkdtemp(prefix="longhaul-test-global-")) / ".claude.json")
 # Apple's /usr/bin/python3 (3.9) run with -I, as the hooks run, writes no
 # bytecode (and without -I writes it under ~/Library/Caches), so each child
 # of the suite's that imported longhaul that way compiled its 600 KB again,
