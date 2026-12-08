@@ -380,11 +380,12 @@ Usage:
                           logs one "reminder check" line: the context, the
                           threshold, the multiple told, and fired or why not
   longhaul account-check        the plugin's UserPromptSubmit hook: in a folder the
-                          "repositories" in accounts.json keep for some accounts,
-                          refuses each prompt of a chat on any other account (by
-                          its CLAUDE_CONFIG_DIR; unset is ~/.claude), so nothing
-                          is sent on the wrong one; whatever it cannot read lets
-                          the prompt through, and a chat allowed there goes through
+                          "repositories" or "kept" lists in accounts.json keep
+                          for some accounts, refuses each prompt of a chat on
+                          any other account (by its CLAUDE_CONFIG_DIR; unset is
+                          ~/.claude), so nothing is sent on the wrong one;
+                          whatever it cannot read lets the prompt through, and
+                          a chat allowed there goes through
   longhaul answer CHAT QID CHOICE
                           answers the question a VS Code panel chat asked at a
                           usage limit (LONGHAUL_HOME/questions/CHAT.json): move

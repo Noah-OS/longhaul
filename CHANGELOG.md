@@ -2,6 +2,23 @@
 
 All notable changes to Longhaul are recorded here. The format follows Keep a Changelog; the version is the plugin's, from `.claude-plugin/plugin.json`. Each release bumps the version in both `plugin.json` and `marketplace.json` (a test keeps them equal): users on a cached copy get an update only when the string changes.
 
+## 0.3.25 - 2026-12-08
+
+A folder kept for some accounts, while they stay usable everywhere else.
+
+### Added
+
+- **`longhaul folders NAME --keep PATH`: keep a folder for some accounts while they stay usable everywhere else.** Before, the only way to reserve a folder was an account's own list of folders (`--add`), which also limits that account to those folders, so a folder could not be given to two accounts that should still cover for a third everywhere else. Now `longhaul folders A --keep ~/client-app` and `longhaul folders B --keep ~/client-app` make a chat in `~/client-app`, or in a folder inside it, run only on A or B. When both are at their limits it waits for the first reset; no other account is used there. A and B can still be used everywhere else, for example when another account reaches its limit. `--no-keep PATH` takes one off. The home folder or above it is refused, since it would keep every folder; so is a folder the account may not be used in. Every check that reserves a folder reads kept folders too: choosing an account at launch and at a limit, the refusal of a prompt sent on another account, `longhaul use`, `longhaul allow`, the doctor and the dry run. `--dry-run` says which chats running now, or started in the last 7 days, would stop at their next message. `longhaul folders NAME` and `longhaul status` say what each account keeps ("keeps ~/client-app: a chat there runs only on A or B"), and the doctor names an entry that keeps nothing. A chat's Claude can run it through `/longhaul:manage`, after your yes. In ask mode, when every keeping account is at its limit, the question at the limit can still offer an account allowed anywhere, as for a folder an account's list keeps; a chat you allow with `longhaul allow` goes through too. `/accounts` does not show kept folders yet.
+
+### Changed
+
+- **`longhaul help folders` and `/longhaul:manage` say how to keep a folder.** The account-check hook's help names kept folders beside the accounts' own lists.
+
+### Fixed
+
+- **Adding an account again whose sign-in did not finish signs it in, instead of refusing.** When `/accounts` → **Add account** (or `longhaul add NAME EMAIL`) saved the account but its browser sign-in did not finish, pressing **Add account** again said only "there is already an account called NAME". Now the same name and email go straight to its sign-in, and nothing is added twice. Asked with another folder, other folders or `--fallback`, it is still refused, and the refusal says that `longhaul setup NAME` signs it in and `longhaul folders NAME` changes where it may be used.
+- **The test suite no longer reads your `~/.claude.json` or logs into your `~/.longhaul`.** Since 0.3.23 a launch shares MCP servers with the default sign-in's `.claude.json`, and the terminal tests read the real one at each launch (they never wrote it); with a large file their timed waits ran out. Some tests also wrote their log lines into the real `~/.longhaul/longhaul.log`. The suite now points both at folders of its own. Only running the tests changes; Longhaul itself does not.
+
 ## 0.3.24 - 2026-11-24
 
 ### Added
